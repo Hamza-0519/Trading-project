@@ -127,10 +127,12 @@ def _validate_price_data(df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_index()
 
 
-def _calculate_cagr(equity: pd.Series, periods_per_year: int = 252) -> float:
+def _calculate_cagr(equity: pd.Series, initial_capital: float, periods_per_year: int = 252) -> float:
     if len(equity) < 2:
         return 0.0
-    total_return = equity.iloc[-1] / equity.iloc[0] - 1
+    # Use initial_capital (not equity.iloc[0]) as the denominator — robust even
+    # if the first equity point were ever NaN or otherwise degenerate.
+    total_return = equity.iloc[-1] / initial_capital - 1
     years = len(equity) / periods_per_year
     return (1 + total_return) ** (1 / years) - 1 if years > 0 else 0.0
 
@@ -186,7 +188,10 @@ class BacktestEngine:
         strategy_returns = position * market_returns
 
         # Apply commission on position changes
-        position_change = position.diff().abs()
+        # .diff() has no "previous day" for the first row, so it returns NaN there.
+        # fillna(0) treats "no previous day" as "no change" instead of "unknown",
+        # which otherwise poisons every downstream calculation via cumprod().
+        position_change = position.diff().fillna(0).abs()
         strategy_returns = strategy_returns - (position_change * self.commission)
 
         # Equity curve
@@ -194,7 +199,7 @@ class BacktestEngine:
 
         # Metrics
         total_return = (equity_curve.iloc[-1] / self.initial_capital) - 1
-        cagr = _calculate_cagr(equity_curve)
+        cagr = _calculate_cagr(equity_curve, self.initial_capital)
         max_dd = _calculate_max_drawdown(equity_curve)
         daily_returns = equity_curve.pct_change().fillna(0.0)
         sharpe = _calculate_sharpe_ratio(daily_returns, self.risk_free_rate)
